@@ -6,12 +6,29 @@ import { useEffect, useRef, useState } from 'react';
 export default function ChatPage() {
   const { messages, sendMessage, status } = useChat();
   const [inputText, setInputText] = useState('');
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const previousStatus = useRef(status);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  useEffect(() => {
+    if (previousStatus.current === 'streaming' && status !== 'streaming' && status !== 'submitted') {
+      const lastMessage = messages[messages.length - 1];
+      if (lastMessage && lastMessage.role === 'assistant' && voiceEnabled) {
+        const text = lastMessage.parts ? lastMessage.parts.map(p => p.type === 'text' ? (p as any).text : '').join('') : (lastMessage as any).content || '';
+        if (text && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(text);
+          window.speechSynthesis.speak(utterance);
+        }
+      }
+    }
+    previousStatus.current = status;
+  }, [status, messages, voiceEnabled]);
 
   return (
     <main className="shell">
@@ -20,6 +37,19 @@ export default function ChatPage() {
           <div>
             <h1>Local Ollama Chat</h1>
             <p>Model: qwen2.5:0.5b</p>
+          </div>
+          <div className="voice-toggle">
+            <label>
+              <input 
+                type="checkbox" 
+                checked={voiceEnabled} 
+                onChange={(e) => {
+                  setVoiceEnabled(e.target.checked);
+                  if (!e.target.checked) window.speechSynthesis?.cancel();
+                }} 
+              />
+              Voice Output
+            </label>
           </div>
         </header>
 
@@ -101,11 +131,29 @@ export default function ChatPage() {
         .header {
           display: flex;
           justify-content: space-between;
-          align-items: flex-start;
+          align-items: center;
           gap: 16px;
           padding: 16px 18px;
           border-bottom: 1px solid #cad6e7;
           background: #f0f3f8;
+        }
+
+        .voice-toggle {
+          background: #eef3fb;
+          padding: 8px 12px;
+          border-radius: 8px;
+          border: 1px solid #ccd8ea;
+          font-size: 14px;
+          font-weight: 500;
+          color: #102a46;
+          user-select: none;
+        }
+
+        .voice-toggle label {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          cursor: pointer;
         }
 
         h1 {
