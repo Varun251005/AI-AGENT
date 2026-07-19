@@ -4,22 +4,19 @@ import { useChat } from '@ai-sdk/react';
 import { useEffect, useRef, useState } from 'react';
 
 export default function ChatPage() {
-  const { messages, sendMessage, status } = useChat();
   const [inputText, setInputText] = useState('');
+
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const voiceEnabledRef = useRef(voiceEnabled);
   
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const previousStatus = useRef(status);
-
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    voiceEnabledRef.current = voiceEnabled;
+  }, [voiceEnabled]);
 
-  useEffect(() => {
-    if (previousStatus.current === 'streaming' && status !== 'streaming' && status !== 'submitted') {
-      const lastMessage = messages[messages.length - 1];
-      if (lastMessage && lastMessage.role === 'assistant' && voiceEnabled) {
-        const text = lastMessage.parts ? lastMessage.parts.map(p => p.type === 'text' ? (p as any).text : '').join('') : (lastMessage as any).content || '';
+  const { messages, sendMessage, status } = useChat({
+    onFinish: (message: any) => {
+      if (voiceEnabledRef.current) {
+        const text = message.parts ? message.parts.map((p: any) => p.type === 'text' ? p.text : '').join('') : message.content || '';
         if (text && 'speechSynthesis' in window) {
           window.speechSynthesis.cancel();
           const utterance = new SpeechSynthesisUtterance(text);
@@ -27,8 +24,13 @@ export default function ChatPage() {
         }
       }
     }
-    previousStatus.current = status;
-  }, [status, messages, voiceEnabled]);
+  });
+  
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
 
   return (
     <main className="shell">
@@ -57,7 +59,12 @@ export default function ChatPage() {
           {messages.length === 0 && <div className="system">Start chatting below.</div>}
 
           {messages.map(message => {
-            const text = message.parts ? message.parts.map(p => p.type === 'text' ? (p as any).text : '').join('') : (message as any).content || '';
+            let text = '';
+            if (message.parts && Array.isArray(message.parts)) {
+              text = message.parts.map((p: any) => p.type === 'text' ? p.text : '').join('');
+            } else {
+              text = (message as any).content || '';
+            }
             return (
               <div
                 key={message.id}
