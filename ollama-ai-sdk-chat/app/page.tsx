@@ -13,16 +13,30 @@ export default function ChatPage() {
     voiceEnabledRef.current = voiceEnabled;
   }, [voiceEnabled]);
 
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  async function speakText(text: string) {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const audio = new Audio(URL.createObjectURL(blob));
+    audioRef.current = audio;
+    audio.play();
+  }
+
   const { messages, sendMessage, status } = useChat({
     onFinish: (message: any) => {
-      if (voiceEnabledRef.current) {
-        const text = message.parts ? message.parts.map((p: any) => p.type === 'text' ? p.text : '').join('') : message.content || '';
-        if (text && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(text);
-          window.speechSynthesis.speak(utterance);
-        }
-      }
+      if (!voiceEnabledRef.current) return;
+      const text = [message.content, ...(message.parts ?? []).map((p: any) => p.type === 'text' ? p.text : '')].filter(Boolean).join('');
+      if (text) speakText(text);
     }
   });
   
@@ -47,7 +61,7 @@ export default function ChatPage() {
                 checked={voiceEnabled} 
                 onChange={(e) => {
                   setVoiceEnabled(e.target.checked);
-                  if (!e.target.checked) window.speechSynthesis?.cancel();
+                  if (!e.target.checked && audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
                 }} 
               />
               Voice Output
