@@ -35,16 +35,39 @@ class TTSHandler(BaseHTTPRequestHandler):
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             tmp_path = f.name
 
+        audio = None
         try:
             engine = pyttsx3.init()
+            try:
+                engine.setProperty("rate", 165)
+            except Exception:
+                pass
             engine.save_to_file(text, tmp_path)
             engine.runAndWait()
             engine.stop()
 
-            with open(tmp_path, "rb") as f:
-                audio = f.read()
+            if os.path.exists(tmp_path):
+                with open(tmp_path, "rb") as f:
+                    audio = f.read()
+        except Exception as e:
+            print(f"TTS generation error: {e}", flush=True)
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(str(e).encode())
+            return
         finally:
-            os.unlink(tmp_path)
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
+        if not audio:
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(b"TTS failed to produce audio")
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", "audio/wav")
