@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 
 export default function ChatPage() {
   const [inputText, setInputText] = useState('');
+  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
 
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const voiceEnabledRef = useRef(voiceEnabled);
@@ -14,31 +15,125 @@ export default function ChatPage() {
   }, [voiceEnabled]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const lastSpokenIdRef = useRef<string | null>(null);
 
-  async function speakText(text: string) {
+  function stopAllSpeech() {
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
     }
-    const res = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const audio = new Audio(URL.createObjectURL(blob));
-    audioRef.current = audio;
-    audio.play();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsPlayingAudio(false);
+  }
+
+  function cleanTextForSpeech(text: string): string {
+    return text
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/[*_#~>]/g, '')
+      .replace(/https?:\/\/\S+/g, 'link')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractTextFromMessage(msg: any): string {
+    if (!msg) return '';
+    if (msg.parts && Array.isArray(msg.parts)) {
+      return msg.parts
+        .map((p: any) => (p.type === 'text' ? p.text : ''))
+        .join('');
+    }
+    if (typeof msg.content === 'string') {
+      return msg.content;
+    }
+    return '';
+  }
+
+  async function speakText(rawText: string) {
+    const text = cleanTextForSpeech(rawText);
+    if (!text) return;
+
+    stopAllSpeech();
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+
+      if (res.ok) {
+        const blob = await res.blob();
+        const audioUrl = URL.createObjectURL(blob);
+        const audio = new Audio(audioUrl);
+        audioRef.current = audio;
+
+        audio.onplay = () => setIsPlayingAudio(true);
+        audio.onended = () => {
+          setIsPlayingAudio(false);
+          URL.revokeObjectURL(audioUrl);
+        };
+        audio.onerror = () => {
+          setIsPlayingAudio(false);
+          URL.revokeObjectURL(audioUrl);
+        };
+
+        await audio.play();
+        return;
+      }
+    } catch (err) {
+      console.warn('Backend TTS server unavailable, falling back to browser speech synthesis:', err);
+    }
+
+    // Fallback to browser SpeechSynthesis if TTS server fails
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.onstart = () => setIsPlayingAudio(true);
+        utterance.onend = () => setIsPlayingAudio(false);
+        utterance.onerror = () => setIsPlayingAudio(false);
+        window.speechSynthesis.speak(utterance);
+      } catch (err) {
+        console.error('Speech synthesis fallback failed:', err);
+      }
+    }
+  }
+
+  function handleAutoSpeech(targetMsg: any) {
+    if (!voiceEnabledRef.current || !targetMsg) return;
+    if (targetMsg.role && targetMsg.role !== 'assistant') return;
+    if (targetMsg.id && targetMsg.id === lastSpokenIdRef.current) return;
+
+    const text = extractTextFromMessage(targetMsg);
+    if (text) {
+      if (targetMsg.id) {
+        lastSpokenIdRef.current = targetMsg.id;
+      }
+      speakText(text);
+    }
   }
 
   const { messages, sendMessage, status } = useChat({
-    onFinish: (message: any) => {
-      if (!voiceEnabledRef.current) return;
-      const text = [message.content, ...(message.parts ?? []).map((p: any) => p.type === 'text' ? p.text : '')].filter(Boolean).join('');
-      if (text) speakText(text);
+    onFinish: (data: any) => {
+      // In @ai-sdk/react, onFinish receives { message, messages, ... }
+      const msg = data?.message ?? data;
+      handleAutoSpeech(msg);
     }
   });
+
+  const prevStatusRef = useRef(status);
+  useEffect(() => {
+    if (prevStatusRef.current === 'streaming' && status === 'ready') {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg && lastMsg.role === 'assistant') {
+        handleAutoSpeech(lastMsg);
+      }
+    }
+    prevStatusRef.current = status;
+  }, [status, messages]);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -61,10 +156,11 @@ export default function ChatPage() {
                 checked={voiceEnabled} 
                 onChange={(e) => {
                   setVoiceEnabled(e.target.checked);
-                  if (!e.target.checked && audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
+                  if (!e.target.checked) stopAllSpeech();
                 }} 
               />
               Voice Output
+              {isPlayingAudio && <span className="playing-badge">🔊 speaking...</span>}
             </label>
           </div>
         </header>
@@ -84,7 +180,17 @@ export default function ChatPage() {
                 key={message.id}
                 className={`bubble ${message.role === 'user' ? 'user' : 'assistant'}`}
               >
-                {text}
+                <div className="bubble-text">{text}</div>
+                {message.role === 'assistant' && text && (
+                  <button
+                    type="button"
+                    className="speak-btn"
+                    title="Read message aloud"
+                    onClick={() => speakText(text)}
+                  >
+                    🔊
+                  </button>
+                )}
               </div>
             );
           })}
@@ -208,7 +314,36 @@ export default function ChatPage() {
           padding: 10px 12px;
           line-height: 1.4;
           border: 1px solid #ccd8ea;
+          position: relative;
+        }
+
+        .bubble-text {
           white-space: pre-wrap;
+          word-break: break-word;
+        }
+
+        .speak-btn {
+          margin-top: 6px;
+          background: rgba(23, 122, 115, 0.08);
+          border: 1px solid rgba(23, 122, 115, 0.2);
+          border-radius: 6px;
+          cursor: pointer;
+          font-size: 13px;
+          padding: 2px 6px;
+          display: inline-flex;
+          align-items: center;
+          transition: background 0.15s;
+        }
+
+        .speak-btn:hover {
+          background: rgba(23, 122, 115, 0.18);
+        }
+
+        .playing-badge {
+          font-size: 12px;
+          color: #0d8276;
+          margin-left: 8px;
+          font-weight: 500;
         }
 
         .user {
